@@ -34,6 +34,26 @@ const PICKER_PREFIXES = ["Edit which ", "Create which file?", "tui.json - ", "op
 process.env.HOME = process.env.HOME || tmpdir()
 process.env.USERPROFILE = process.env.USERPROFILE || tmpdir()
 
+/**
+ * Points every "home" a config lookup reads at `home` until the returned
+ * function runs: HOME and USERPROFILE (os.homedir), OPENCODE_TEST_HOME, and
+ * XDG_CONFIG_HOME (read first by the config-layers lookup, and set on CI
+ * runners), which is cleared so the walk cannot reach a real config folder.
+ */
+function useHome(home) {
+  const saved = { HOME: process.env.HOME, USERPROFILE: process.env.USERPROFILE, OPENCODE_TEST_HOME: process.env.OPENCODE_TEST_HOME, XDG_CONFIG_HOME: process.env.XDG_CONFIG_HOME }
+  process.env.HOME = home
+  process.env.USERPROFILE = home
+  process.env.OPENCODE_TEST_HOME = home
+  delete process.env.XDG_CONFIG_HOME
+  return () => {
+    for (const [key, value] of Object.entries(saved)) {
+      if (value === undefined) delete process.env[key]
+      else process.env[key] = value
+    }
+  }
+}
+
 const dist = await import(pathToFileURL(path.join(ROOT, "dist", "tui.js")).href)
 const tui = dist.default
 const T = dist.__testInternals
@@ -317,10 +337,7 @@ async function walkScenario(spec) {
   mkdirSync(path.join(dir, "config-studio"), { recursive: true })
   mkdirSync(home, { recursive: true })
   mkdirSync(globalDir, { recursive: true })
-  const previousHome = process.env.HOME
-  const previousProfile = process.env.USERPROFILE
-  process.env.HOME = home
-  process.env.USERPROFILE = home
+  const restoreHome = useHome(home)
   writeFileSync(
     path.join(globalDir, "opencode.json"),
     JSON.stringify({ plugin: ["@mirrowel/opencode-agent-variants@dev"], mcp: { localprobe: { type: "local", command: ["definitely-not-a-real-mcp-xyz"], enabled: true } } }),
@@ -493,8 +510,7 @@ async function walkScenario(spec) {
       }
     }
   } finally {
-    process.env.HOME = previousHome
-    process.env.USERPROFILE = previousProfile
+    restoreHome()
     try {
       rmSync(dir, { recursive: true, force: true })
     } catch {
@@ -971,10 +987,7 @@ async function walkStandaloneWizard() {
   const dir = mkdtempSync(path.join(tmpdir(), "tui-map-av-wizard-"))
   const home = path.join(dir, "home")
   mkdirSync(home, { recursive: true })
-  const previousHome = process.env.HOME
-  const previousProfile = process.env.USERPROFILE
-  process.env.HOME = home
-  process.env.USERPROFILE = home
+  const restoreHome = useHome(home)
   try {
     const configPath = avConfig.defaultSidecarPath()
     mkdirSync(path.dirname(configPath), { recursive: true })
@@ -1023,8 +1036,7 @@ async function walkStandaloneWizard() {
     gap.error = error
     gap.outcome = outcome === TIMEOUT ? "timeout" : "resolved"
   } finally {
-    process.env.HOME = previousHome
-    process.env.USERPROFILE = previousProfile
+    restoreHome()
     try {
       rmSync(dir, { recursive: true, force: true })
     } catch {
