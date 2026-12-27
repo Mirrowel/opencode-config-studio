@@ -170,7 +170,7 @@ npm run ci:package   # typecheck + build + unit tests + menu-tree/startup/reacti
 
 The TUI is precompiled with OpenTUI's Solid transform (`npm run build:tui`) — raw TSX exports don't repaint reactively in npm-installed plugins.
 
-Developing against a local agent-variants checkout: `node scripts/dev-link.mjs link && npm install` (switch back with `unlink <version>`; releases refuse `file:` dependencies).
+Developing against local sibling checkouts: `npm install && node scripts/dev-link.mjs link agent-variants && npm run build`. The link lives in `node_modules`; `package.json` and the lockfile always keep the registry versions (`npm install` drops the link, run `link` again; `node scripts/dev-link.mjs status` shows which copy is active). Releases refuse `file:` dependencies.
 
 ## Additional Screenshots
 

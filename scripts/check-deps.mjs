@@ -1,10 +1,11 @@
 #!/usr/bin/env node
 /**
  * Release dependency gate: the published package must depend on the agent
- * variants package through the registry, never through a local file: link
- * (dev:link is for development only). Also verifies the dependency exists on
- * the npm registry unless ALLOW_UNPUBLISHED=1 (used before the first
- * agent-variants release).
+ * variants package through the registry, never through a local file: link.
+ * A sibling checkout belongs in node_modules (scripts/dev-link.mjs link),
+ * which leaves package.json and the lockfile on the registry versions. Also
+ * verifies the dependency exists on the npm registry unless
+ * ALLOW_UNPUBLISHED=1 (used before the first agent-variants release).
  */
 import { readFileSync } from "node:fs"
 import { execSync } from "node:child_process"
@@ -19,7 +20,9 @@ const depName = "@mirrowel/opencode-agent-variants"
 const dependency = pkg.dependencies?.[depName]
 if (!dependency) fail(`${depName} must be listed in dependencies.`)
 if (dependency.startsWith("file:")) {
-  fail(`${depName} is linked locally (${dependency}). Run 'node scripts/dev-link.mjs unlink <version>' and commit the registry dependency before releasing.`)
+  fail(
+    `${depName} is linked locally (${dependency}). package.json must keep the registry version: restore it with 'node scripts/dev-link.mjs unlink ${depName} <version>' and npm install, then link the checkout into node_modules with 'node scripts/dev-link.mjs link'.`,
+  )
 }
 
 if (process.env.ALLOW_UNPUBLISHED !== "1") {
