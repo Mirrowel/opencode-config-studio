@@ -17,19 +17,17 @@
  * All failures are swallowed: the server part must never break the host.
  */
 
-import { homedir } from "node:os"
 import { join } from "node:path"
+import { globalConfigDir } from "./config-layers.js"
 import { findStandaloneAgentVariants } from "./standalone.js"
 import { loadSettings, moduleEnabled } from "./settings.js"
 import type { V2PluginContext, V2Registration, V2ServerSetup } from "./v2-types.js"
 
 export const TOOL_RPC_ID = "config-studio"
 
-/** v2 resolves global roots via env/XDG; honor the same resolution. */
+/** v2's global config folder: OPENCODE_CONFIG_DIR when set, else OpenCode's default (`$XDG_CONFIG_HOME/opencode`, `~/.config/opencode`). */
 export function v2GlobalConfigDir(): string {
-  if (process.env["OPENCODE_CONFIG_DIR"]) return process.env["OPENCODE_CONFIG_DIR"]
-  if (process.env["XDG_CONFIG_HOME"]) return join(process.env["XDG_CONFIG_HOME"], "opencode")
-  return join(homedir(), ".config", "opencode")
+  return globalConfigDir("v2", process.env)
 }
 
 const toolInputSchema: Record<string, unknown> = { type: "object", properties: {}, additionalProperties: false }

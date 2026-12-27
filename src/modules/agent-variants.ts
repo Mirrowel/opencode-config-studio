@@ -23,7 +23,7 @@
 
 import type { TuiPluginApi } from "@opencode-ai/plugin/tui"
 import type { SidecarConfig } from "@mirrowel/opencode-agent-variants/config"
-import type { WizardSettings } from "@mirrowel/opencode-agent-variants/wizard"
+import type { WizardLayers, WizardSettings } from "@mirrowel/opencode-agent-variants/wizard"
 import type * as EmbeddedWizard from "@mirrowel/opencode-agent-variants/wizard"
 import { registerModule, type ModuleContext, type StudioModule } from "../modules.js"
 import { av } from "../av-source.js"
@@ -36,9 +36,47 @@ let draft: SidecarConfig | undefined
 let wizardSettings: WizardSettings | undefined
 /** Profile editing lens for this studio run (undefined = global default). Resets on every studio open, save, and discard. */
 let avLens: string | undefined
+/** The studio's api of this run: where the sidecar is read for (the opened folder decides which project layers count). */
+let moduleApi: AVApi | undefined
+/** Where the sidecar comes from and which file saves go to; set when the embedded copy reads layers. */
+let avLayers: WizardLayers | undefined
 
-export function resetAgentVariantsLens(): void {
+/** Called at every studio open. */
+export function resetAgentVariantsLens(api?: TuiPluginApi): void {
   avLens = undefined
+  draft = undefined
+  wizardSettings = undefined
+  avLayers = undefined
+  if (api) moduleApi = api as AVApi
+}
+
+/**
+ * The sidecar is read wherever OpenCode reads its own config for the opened
+ * folder (the global file, then the project's own files on top), and Save &
+ * exit writes only what changed, into the project's own file when it has one
+ * and the global file otherwise. Embedded agent-variants copies that predate
+ * layered reading keep the single global file.
+ */
+type LayeredAv = {
+  load: (api: AVApi) => WizardLayers
+  save: (layers: WizardLayers, edited: SidecarConfig) => { path: string; skipped: unknown[] }
+}
+
+function layeredAv(): LayeredAv | undefined {
+  const config = av().config as unknown as {
+    loadSidecarLayers?: (ctx: unknown, host: string) => SidecarConfig
+    saveSidecarEdits?: (options: unknown) => { path: string; skipped: unknown[] }
+  }
+  const wizard = av().wizard as unknown as {
+    newWizardLayers?: (api: AVApi, config: SidecarConfig) => WizardLayers
+    wizardLayerContext?: (api: AVApi) => unknown
+    wizardHostOf?: (api: AVApi) => string
+  }
+  if (!config.loadSidecarLayers || !config.saveSidecarEdits || !wizard.newWizardLayers || !wizard.wizardLayerContext || !wizard.wizardHostOf) return undefined
+  return {
+    load: (api) => wizard.newWizardLayers!(api, config.loadSidecarLayers!(wizard.wizardLayerContext!(api), wizard.wizardHostOf!(api))),
+    save: (layers, edited) => config.saveSidecarEdits!({ source: layers.source, target: layers.target, baseline: layers.baseline, edited }),
+  }
 }
 
 /**
@@ -124,9 +162,22 @@ async function ctxAlert(ctx: ModuleContext, title: string, message: string): Pro
 }
 
 function ensureDraft(): SidecarConfig {
-  draft ??= av().config.loadSidecar(av().config.defaultSidecarPath())
+  if (draft) return draft
   wizardSettings ??= av().wizard.newWizardSettings(true)
+  const layered = moduleApi ? layeredAv() : undefined
+  if (layered && moduleApi) {
+    avLayers = layered.load(moduleApi)
+    ;(wizardSettings as { layers?: WizardLayers }).layers = avLayers
+    draft = avLayers.source.config
+  } else {
+    draft = av().config.loadSidecar(av().config.defaultSidecarPath())
+  }
   return draft
+}
+
+/** The sidecar as last loaded or saved: what staged changes are measured against. */
+function baselineConfig(): SidecarConfig {
+  return avLayers?.baseline ?? av().config.loadSidecar(av().config.defaultSidecarPath())
 }
 
 function settingsOf(): WizardSettings {
@@ -140,7 +191,7 @@ function assign(next: SidecarConfig): void {
 
 function sidecarChanged(): boolean {
   if (!draft) return false
-  return JSON.stringify(draft) !== JSON.stringify(av().config.loadSidecar(av().config.defaultSidecarPath()))
+  return JSON.stringify(draft) !== JSON.stringify(baselineConfig())
 }
 
 /** Agents the sidecar knows (parents with variants or parent overrides). */
@@ -707,31 +758,51 @@ const agentVariantsModule: StudioModule = {
   },
   pendingSummary: () => {
     if (!sidecarChanged() || !draft) return undefined
-    const disk = av().config.loadSidecar(av().config.defaultSidecarPath())
+    const baseline = baselineConfig()
     const changedSections: string[] = []
     for (const key of ["agents", "models", "routing", "ui", "debug"] as const) {
-      if (JSON.stringify(draft[key]) !== JSON.stringify(disk[key])) changedSections.push(key)
+      if (JSON.stringify(draft[key]) !== JSON.stringify(baseline[key])) changedSections.push(key)
     }
     return {
       title: "Agent Variants sidecar",
       lines: [
         `Changed sections: ${changedSections.join(", ") || "(unknown)"}`,
-        `Variants: ${av().wizard.variantCount(draft)} (disk: ${av().wizard.variantCount(disk)})`,
+        `Variants: ${av().wizard.variantCount(draft)} (saved: ${av().wizard.variantCount(baseline)})`,
+        ...(avLayers ? [`Saved into: ${avLayers.target.path}`] : []),
         ...settingsOf().restartReasons.map((reason) => `restart: ${reason}`),
       ],
       restartReasons: [...settingsOf().restartReasons],
     }
   },
-  save: async () => {
+  save: async (ctx) => {
     if (!draft || !sidecarChanged()) return { restartReasons: [] }
-    av().config.saveSidecar(draft, av().config.defaultSidecarPath())
+    if (avLayers) {
+      const report = layeredAv()!.save(avLayers, draft)
+      // A layer can only override or switch off what a lower layer defines; removals of inherited values are reported, not written.
+      if (report.skipped.length > 0) {
+        await ctxAlert(
+          ctx,
+          "Some Agent Variants changes were not saved",
+          [
+            `${report.skipped.length} change(s) remove values that a lower layer defines; a layer can only override or switch off:`,
+            ...report.skipped.map((change) => `  - ${(change as { path?: unknown[] }).path?.join(".") ?? JSON.stringify(change)}`),
+            "Switch those entries off instead (Toggle disable), or make the change at the level that defines them.",
+          ].join("\n"),
+        )
+      }
+    } else {
+      av().config.saveSidecar(draft, av().config.defaultSidecarPath())
+    }
     const restartReasons = [...new Set(settingsOf().restartReasons)]
     wizardSettings = av().wizard.newWizardSettings(true)
     avLens = undefined
+    draft = undefined
+    avLayers = undefined
     return { restartReasons }
   },
   discard: () => {
-    draft = av().config.loadSidecar(av().config.defaultSidecarPath())
+    draft = undefined
+    avLayers = undefined
     wizardSettings = av().wizard.newWizardSettings(true)
     avLens = undefined
   },
@@ -786,5 +857,8 @@ function agentsFromState(api: { state: { config: { agent?: Record<string, unknow
 }
 
 registerModule(agentVariantsModule)
+
+/** Test seam: the module object itself (pending summary, save, discard). */
+export const __testAgentVariantsModule: StudioModule = agentVariantsModule
 
 export const agentVariantsModuleId = agentVariantsModule.id

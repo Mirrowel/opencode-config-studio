@@ -31,6 +31,15 @@ const { resolveStandaloneDirIn, avOrigin, avSourceKind, refreshAvSource } = awai
 const reload = await import(dist("reload"))
 const toollist = await import(dist("toollist"))
 const { variantAliasesOf } = await import(dist("modules/agent-variants"))
+// The config lookups read ~/.opencode and $XDG_CONFIG_HOME unless told
+// otherwise: pin the home folder for the whole run, so no test can read or
+// change the developer's real config (CI runners set XDG_CONFIG_HOME).
+const realTestHome = process.env.OPENCODE_TEST_HOME
+const realXdg = process.env.XDG_CONFIG_HOME
+const testHome = mkdtempSync(path.join(tmpdir(), "config-studio-test-home-"))
+process.env.OPENCODE_TEST_HOME = testHome
+process.env.XDG_CONFIG_HOME = path.join(testHome, "xdg")
+
 function assert(condition, message) {
   if (!condition) throw new Error(`assert failed: ${message}`)
 }
@@ -42,6 +51,65 @@ function section(name) {
 // ---------------------------------------------------------------------------
 // jsonc edit engine
 // ---------------------------------------------------------------------------
+
+
+/** The Agent Variants module reads every sidecar layer and saves only the
+ * user's diff, into the project's own file when there is one. */
+async function testAvModuleLayers() {
+  section("agent-variants module: sidecar layers")
+  // Without layer support the module falls back to the single-file path,
+  // which reads and writes the real global sidecar: refuse to run on it.
+  const embeddedConfig = await import("@mirrowel/opencode-agent-variants/config")
+  const embeddedWizard = await import("@mirrowel/opencode-agent-variants/wizard")
+  assert(
+    typeof embeddedConfig.loadSidecarLayers === "function" && typeof embeddedConfig.saveSidecarEdits === "function" && typeof embeddedWizard.newWizardLayers === "function",
+    "the embedded @mirrowel/opencode-agent-variants has no layered sidecar API; raise its version in package.json to a release that reads config layers",
+  )
+  const mod = await import(dist("modules/agent-variants"))
+  const dir = mkdtempSync(path.join(tmpdir(), "config-studio-test-"))
+  const saved = { XDG: process.env.XDG_CONFIG_HOME, HOME: process.env.OPENCODE_TEST_HOME }
+  try {
+    process.env.XDG_CONFIG_HOME = path.join(dir, "xdg")
+    process.env.OPENCODE_TEST_HOME = path.join(dir, "home")
+    const repo = path.join(dir, "repo")
+    const globalSidecar = path.join(dir, "xdg", "opencode", "agent-variants.jsonc")
+    const projectSidecar = path.join(repo, ".opencode", "agent-variants.jsonc")
+    mkdirSync(path.dirname(globalSidecar), { recursive: true })
+    mkdirSync(path.dirname(projectSidecar), { recursive: true })
+    writeFileSync(globalSidecar, JSON.stringify({ agents: { explore: { parent: {}, variants: { light: { model: "prov/g-light" } } } } }), "utf8")
+    writeFileSync(projectSidecar, '{\n  // project overrides\n  "agents": { "explore": { "variants": { "light": { "model": "prov/web-light" } } } }\n}\n', "utf8")
+    const globalBefore = readFileSync(globalSidecar, "utf8")
+    const api = { state: { path: { directory: repo, worktree: repo, config: path.join(dir, "xdg", "opencode") } } }
+    mod.resetAgentVariantsLens(api)
+    assert(mod.agentVariantsHiddenAliases().has("explore-light"), "the draft loads the layered sidecar")
+
+    mod.__testTouchDraft()
+    const module = mod.__testAgentVariantsModule
+    const summary = module.pendingSummary()
+    assert(summary && summary.lines.some((line) => line.includes(projectSidecar)), `the pending summary names the project file as the save target: ${JSON.stringify(summary)}`)
+    const ctx = { api, state: {}, settings: {}, refresh: async () => undefined, stageConfigEdits: async () => true }
+    await module.save(ctx)
+    const projectAfter = readFileSync(projectSidecar, "utf8")
+    assert(projectAfter.includes("// project overrides") && projectAfter.includes('"prov/web-light"'), `the project file keeps its comment and its values: ${projectAfter}`)
+    assert(projectAfter.includes('"height_percent": 40'), `the user's change landed in the project file: ${projectAfter}`)
+    assert(readFileSync(globalSidecar, "utf8") === globalBefore, "the global file is untouched")
+    assert(!projectAfter.includes("prov/g-light"), "no global value was copied into the project file")
+    assert(module.pendingSummary() === undefined, "nothing is pending after the save")
+
+    // Without a project file the global file is the target.
+    rmSync(projectSidecar)
+    mod.resetAgentVariantsLens(api)
+    mod.__testTouchDraft()
+    await module.save(ctx)
+    assert(readFileSync(globalSidecar, "utf8").includes('"height_percent": 40'), "with no project file the global sidecar is saved into")
+  } finally {
+    if (saved.XDG === undefined) delete process.env.XDG_CONFIG_HOME
+    else process.env.XDG_CONFIG_HOME = saved.XDG
+    process.env.OPENCODE_TEST_HOME = saved.HOME
+    mod.resetAgentVariantsLens()
+    rmSync(dir, { recursive: true, force: true })
+  }
+}
 
 {
   section("jsonc: comment preservation on nested set")
@@ -194,6 +262,120 @@ function section(name) {
     const uneditable = findUneditableLayers(merge.merged, { model: "zai/glm-5.2", small_model: "openai/gpt-5.2" })
     const smallModelFinding = uneditable.find((finding) => finding.pointer === "small_model")
     assert(smallModelFinding, "small_model from env layer not detected")
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+}
+
+{
+  section("discovery: the layers OpenCode really loads, in its order, with its merge rules")
+  const dir = mkdtempSync(path.join(tmpdir(), "config-studio-test-"))
+  const global = path.join(dir, "global")
+  const repo = path.join(dir, "repo")
+  const web = path.join(repo, "packages", "web")
+  const home = path.join(dir, "home")
+  const cfgdir = path.join(dir, "cfgdir")
+  const put = (file, data) => {
+    mkdirSync(path.dirname(file), { recursive: true })
+    writeFileSync(file, JSON.stringify(data), "utf8")
+  }
+  try {
+    put(path.join(global, "opencode.json"), { model: "prov/global", instructions: ["g.md"], plugin: ["a@1"], disabled_providers: ["p-g"] })
+    // A file OpenCode never reads: the global folder has no .opencode layer.
+    put(path.join(global, ".opencode", "opencode.json"), { model: "prov/invented-layer" })
+    put(path.join(repo, "opencode.json"), { instructions: ["r.md"], plugin: ["b@1"], disabled_providers: ["p-r"] })
+    put(path.join(repo, ".opencode", "opencode.json"), { model: "prov/root-dot" })
+    put(path.join(web, ".opencode", "opencode.jsonc"), { model: "prov/web-dot" })
+    const env = { OPENCODE_TEST_HOME: home }
+    const input = { globalConfigDir: global, envConfigFile: undefined, directory: web, worktree: repo, env }
+    const layersOf = (files) => files.filter((file) => file.exists).map((file) => `${file.kind}:${file.label}`)
+    const same = (actual, expected, message) => assert(JSON.stringify(actual) === JSON.stringify(expected), `${message} (got ${JSON.stringify(actual)})`)
+
+    same(
+      layersOf(discoverConfigFiles(input)),
+      ["global:opencode.json", "project:./opencode.json", "opencode-dir:packages/web/.opencode/opencode.jsonc", "opencode-dir:./.opencode/opencode.json"],
+      "v1 load order: global, project root files (closer wins), then the .opencode folders nearest first (so the farther one wins)",
+    )
+    assert(!discoverConfigFiles(input).some((file) => file.path === path.join(global, ".opencode", "opencode.json")), "the global folder's .opencode is not a layer")
+    let merge = mergeWithProvenance(discoverConfigFiles(input))
+    assert(getIn(merge.merged, ["model"]) === "prov/root-dot", `v1: the farther .opencode file wins (got ${getIn(merge.merged, ["model"])})`)
+    same(getIn(merge.merged, ["instructions"]), ["g.md", "r.md"], "instructions concatenate")
+    same(getIn(merge.merged, ["plugin"]), ["a@1", "b@1"], "plugin lists unite")
+    same(getIn(merge.merged, ["disabled_providers"]), ["p-r"], "every other list is replaced, never unioned")
+    assert(getIn(merge.merged, ["model"]) !== "prov/invented-layer", "the invented layer never leaks into the merge")
+    same(provenanceAt(merge, ["model"]).contributors.length, 3, "the global file and both .opencode files contributed to the model")
+
+    // ~/.opencode beats every project file; OPENCODE_CONFIG_DIR beats everything.
+    put(path.join(home, ".opencode", "opencode.json"), { model: "prov/home" })
+    merge = mergeWithProvenance(discoverConfigFiles({ ...input, env: { ...env, OPENCODE_CONFIG_DIR: cfgdir } }))
+    assert(layersOf(discoverConfigFiles({ ...input, env: { ...env, OPENCODE_CONFIG_DIR: cfgdir } })).includes("home:~/.opencode/opencode.json"), "~/.opencode is a layer on v1")
+    assert(getIn(merge.merged, ["model"]) === "prov/home", "~/.opencode beats the project")
+    put(path.join(cfgdir, "opencode.jsonc"), { model: "prov/cfgdir" })
+    const withCfgDir = { ...input, env: { ...env, OPENCODE_CONFIG_DIR: cfgdir } }
+    merge = mergeWithProvenance(discoverConfigFiles(withCfgDir))
+    assert(getIn(merge.merged, ["model"]) === "prov/cfgdir", "OPENCODE_CONFIG_DIR beats everything")
+    assert(layersOf(discoverConfigFiles(withCfgDir)).at(-1) === "config-dir:$OPENCODE_CONFIG_DIR/opencode.jsonc", "OPENCODE_CONFIG_DIR is the last layer")
+
+    // A file that does not parse is listed with its errors and never merged.
+    writeFileSync(path.join(cfgdir, "opencode.jsonc"), "{ broken", "utf8")
+    const broken = discoverConfigFiles(withCfgDir).find((file) => file.path === path.join(cfgdir, "opencode.jsonc"))
+    assert(broken.exists && broken.parseErrors.length > 0, "a broken file is listed with its parse errors")
+    assert(getIn(mergeWithProvenance(discoverConfigFiles(withCfgDir)).merged, ["model"]) === "prov/home", "a broken file is left out of the merge")
+    rmSync(path.join(cfgdir, "opencode.jsonc"))
+
+    // v2: the closer .opencode file wins, there is no ~/.opencode layer, and OPENCODE_CONFIG_DIR is the global folder.
+    const v2 = { globalConfigDir: cfgdir, envConfigFile: undefined, directory: web, worktree: repo, env: { ...env, OPENCODE_CONFIG_DIR: cfgdir }, host: "v2" }
+    assert(!layersOf(discoverConfigFiles(v2)).some((label) => label.startsWith("home:")), "v2 has no ~/.opencode layer")
+    put(path.join(cfgdir, "opencode.jsonc"), { model: "prov/cfgdir" })
+    rmSync(path.join(cfgdir, "opencode.jsonc"))
+    assert(getIn(mergeWithProvenance(discoverConfigFiles(v2)).merged, ["model"]) === "prov/web-dot", `v2: the closer .opencode file wins (got ${getIn(mergeWithProvenance(discoverConfigFiles(v2)).merged, ["model"])})`)
+
+    // Outside a git repository v1 walks up to the drive root.
+    put(path.join(dir, "plain", "a", "opencode.json"), { model: "prov/a" })
+    put(path.join(dir, "plain", "a", "b", "opencode.json"), { model: "prov/b" })
+    const plain = discoverConfigFiles({ globalConfigDir: global, envConfigFile: undefined, directory: path.join(dir, "plain", "a", "b"), worktree: "/", env: { OPENCODE_TEST_HOME: path.join(dir, "home-empty") } })
+    same(
+      layersOf(plain).filter((label) => label.startsWith("project:")),
+      ["project:../opencode.json", "project:./opencode.json"],
+      "non-git folder: every ancestor up to the drive root, farthest first",
+    )
+    assert(getIn(mergeWithProvenance(plain).merged, ["model"]) === "prov/b", "non-git folder: the closer file wins")
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+}
+
+{
+  section("selfwire: the mirror goes into an existing tui.jsonc; a tui file that does not parse is refused")
+  const dir = mkdtempSync(path.join(tmpdir(), "config-studio-test-"))
+  const global = path.join(dir, "global")
+  const env = { OPENCODE_TEST_HOME: path.join(dir, "home") }
+  mkdirSync(global, { recursive: true })
+  try {
+    writeFileSync(path.join(global, "opencode.json"), JSON.stringify({ plugin: [PLUGIN_NPM_NAME] }), "utf8")
+    writeFileSync(path.join(global, "tui.jsonc"), '{\n  // my terminal setup\n  "theme": "mine",\n  "plugin": ["@cortexkit/magic",]\n}\n', "utf8")
+    const result = ensureTuiRegistration({ globalConfigDir: global, ourRoot: "C:/npm-cache", env })
+    assert(result.status === "wired" && result.target === path.join(global, "tui.jsonc"), `expected the mirror in the existing tui.jsonc, got ${JSON.stringify(result)}`)
+    const after = readFileSync(path.join(global, "tui.jsonc"), "utf8")
+    assert(after.includes("// my terminal setup") && after.includes('"mine"') && after.includes("@cortexkit/magic") && after.includes(PLUGIN_NPM_NAME), `tui.jsonc lost content: ${after}`)
+    assert(!existsSync(path.join(global, "tui.json")), "no tui.json is created next to an existing tui.jsonc")
+
+    const broken = '{\n  "theme": "mine"\n  "plugin": ["@cortexkit/magic"]\n}\n'
+    writeFileSync(path.join(global, "tui.json"), broken, "utf8")
+    const refused = ensureTuiRegistration({ globalConfigDir: global, ourRoot: "C:/npm-cache", env })
+    assert(refused.status === "failed" && /parse errors/.test(refused.error ?? ""), `a tui file that does not parse must be refused: ${JSON.stringify(refused)}`)
+    assert(readFileSync(path.join(global, "tui.json"), "utf8") === broken, "the refused file must not change")
+
+    // A tui.json that exists with other plugins only gets the entry too. This
+    // used to answer "already-wired" and register nothing.
+    const other = path.join(dir, "other")
+    mkdirSync(other, { recursive: true })
+    writeFileSync(path.join(other, "opencode.json"), JSON.stringify({ plugin: [PLUGIN_NPM_NAME] }), "utf8")
+    writeFileSync(path.join(other, "tui.json"), JSON.stringify({ plugin: ["@cortexkit/magic"] }), "utf8")
+    const added = ensureTuiRegistration({ globalConfigDir: other, ourRoot: "C:/npm-cache", env })
+    assert(added.status === "wired", `expected wired into the existing tui.json, got ${JSON.stringify(added)}`)
+    const otherTui = JSON.parse(readFileSync(path.join(other, "tui.json"), "utf8"))
+    assert(otherTui.plugin.length === 2 && otherTui.plugin.includes(PLUGIN_NPM_NAME) && otherTui.plugin.includes("@cortexkit/magic"), `the entry is appended next to the others: ${JSON.stringify(otherTui)}`)
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }
@@ -414,7 +596,7 @@ function section(name) {
     writeFileSync(path.join(globalDir, "opencode.json"), JSON.stringify({ plugin: ["@mirrowel/opencode-agent-variants", spec] }), "utf8")
 
     const first = ensureTuiRegistration({ globalConfigDir: globalDir, ourRoot: pluginRoot })
-    if (first.status !== "wired") throw new Error(`expected wired, got ${first.status} (${first.error ?? ""})`)
+    if (first.status !== "wired") throw new Error(`expected wired, got ${JSON.stringify(first)}`)
     const tuiText = readFileSync(path.join(globalDir, "tui.json"), "utf8")
     if (!tuiText.includes(spec)) throw new Error(`tui.json does not contain the spec: ${tuiText}`)
     if (tuiText.includes("agent-variants")) throw new Error("foreign plugin spec leaked into tui.json")
@@ -1531,5 +1713,13 @@ testPluginEntrySpecForms()
 testStandaloneV2Scanning()
 testStandaloneV2CacheScan()
 testResolveOpencodeBinaryV2()
+
+await testAvModuleLayers()
+
+if (realTestHome === undefined) delete process.env.OPENCODE_TEST_HOME
+else process.env.OPENCODE_TEST_HOME = realTestHome
+if (realXdg === undefined) delete process.env.XDG_CONFIG_HOME
+else process.env.XDG_CONFIG_HOME = realXdg
+rmSync(testHome, { recursive: true, force: true })
 
 console.log("all unit tests passed")

@@ -1,20 +1,24 @@
 /**
  * Config file discovery and provenance merge.
  *
- * Mirrors OpenCode's config layering (packages/opencode/src/config/config.ts
- * loadInstanceState): global files first, then OPENCODE_CONFIG, then project
- * files walking up from the instance directory to the worktree root (deepest
- * wins), then .opencode directory configs. Every discovered file is parsed and
- * merged with per-leaf provenance so the UI can show exactly which file each
- * resolved value comes from.
+ * Which files exist and in what order OpenCode loads them comes from the
+ * shared config-layers.ts (v1's classic loader: global files, OPENCODE_CONFIG,
+ * project files with the closer one winning, then the .opencode folders with
+ * the farther one winning, ~/.opencode and OPENCODE_CONFIG_DIR). This file
+ * reads them and merges them with per-leaf provenance, so the UI can show
+ * which file each value comes from; the merge follows the same rules
+ * (deep merge, lists replaced, instructions concatenated, plugin lists
+ * united). The values OpenCode really runs with are the host's own merged
+ * config; this merge is for provenance and for previewing unsaved edits.
  */
 
 import { existsSync, readdirSync, readFileSync } from "node:fs"
 import { homedir } from "node:os"
-import { dirname, join } from "node:path"
+import { basename, dirname, join } from "node:path"
+import { mergeArrayValues, opencodeConfigLayers, tuiConfigLayers, type FileLayer } from "./config-layers.js"
 import { deepClone, isPlainObject, parseJsonc, stableStringify } from "./jsonc.js"
 
-export type ConfigLayerKind = "global" | "env" | "project" | "opencode-dir" | "tui"
+export type ConfigLayerKind = "global" | "env" | "project" | "opencode-dir" | "home" | "config-dir" | "tui"
 
 export interface ConfigFileEntry {
   id: string
@@ -43,6 +47,15 @@ export interface DiscoveryInput {
   worktree: string
   /** OPENCODE_TUI_CONFIG env-pointed file. */
   envTuiFile?: string | undefined
+  /** The environment the lookup reads (XDG_CONFIG_HOME, OPENCODE_CONFIG_DIR, OPENCODE_DISABLE_PROJECT_CONFIG); the process environment when omitted. */
+  env?: NodeJS.ProcessEnv
+  /**
+   * Which OpenCode loads the files. v1 (the default) stops the project walk
+   * at the git root and lets the farther .opencode folder win; v2 walks every
+   * ancestor and lets the closer one win, and OPENCODE_CONFIG_DIR replaces
+   * the global folder.
+   */
+  host?: "v1" | "v2"
 }
 
 // ---------------------------------------------------------------------------
@@ -92,53 +105,21 @@ function walkUpChain(directory: string, worktree: string): string[] {
   return chain
 }
 
+/** The studio's label for a layer: the bare file name for the global folder, the shared label (where the file sits) everywhere else. */
+function entryLabel(layer: FileLayer): string {
+  if (layer.kind === "global") return basename(layer.path)
+  if (layer.kind === "env") return layer.path === layer.label ? "OPENCODE_CONFIG" : layer.label
+  return layer.label
+}
+
+/** The global candidates are always listed (the studio can create them); a project or overlay file is listed when it exists. */
+function listable(layer: FileLayer): boolean {
+  return layer.kind === "global" || layer.kind === "env" || existsSync(layer.path)
+}
+
 export function discoverConfigFiles(input: DiscoveryInput): ConfigFileEntry[] {
-  const entries: ConfigFileEntry[] = []
-  let precedence = 0
-
-  // 1. Global config directory: config.json, opencode.json, opencode.jsonc (merged in this order).
-  for (const name of ["config.json", "opencode.json", "opencode.jsonc"]) {
-    entries.push(makeEntry("global", name, join(input.globalConfigDir, name), precedence++))
-  }
-
-  // 2. OPENCODE_CONFIG env file.
-  if (input.envConfigFile) {
-    entries.push(makeEntry("env", "OPENCODE_CONFIG", input.envConfigFile, precedence++))
-  }
-
-  // 3. Project configs: walk directory -> worktree root, applied root-first so deepest wins.
-  if (input.directory && input.worktree && input.directory.startsWith(input.worktree)) {
-    const chain = walkUpChain(input.directory, input.worktree).reverse()
-    for (const dir of chain) {
-      for (const name of ["opencode.json", "opencode.jsonc"]) {
-        const path = join(dir, name)
-        if (existsSync(path)) {
-          const relative = dir === input.worktree ? "." : dir.slice(input.worktree.length + 1)
-          entries.push(makeEntry("project", `${relative}/${name}`, path, precedence++))
-        }
-      }
-    }
-  }
-
-  // 4. .opencode directory configs: global first, then up-tree (weakest to strongest).
-  entries.push(makeEntry("opencode-dir", ".opencode/opencode.json", join(input.globalConfigDir, ".opencode", "opencode.json"), precedence++))
-  entries.push(makeEntry("opencode-dir", ".opencode/opencode.jsonc", join(input.globalConfigDir, ".opencode", "opencode.jsonc"), precedence++))
-  if (input.directory && input.worktree && input.directory.startsWith(input.worktree)) {
-    const chain = walkUpChain(input.directory, input.worktree).reverse()
-    for (const dir of chain) {
-      for (const name of ["opencode.json", "opencode.jsonc"]) {
-        const path = join(dir, ".opencode", name)
-        if (existsSync(path)) entries.push(makeEntry("opencode-dir", name, path, precedence++))
-      }
-    }
-  }
-
-  // Dedupe by absolute path (e.g. directory == globalConfigDir makes the same
-  // file appear as both global and project layer). Keep the LAST entry: it has
-  // the higher precedence, matching how the merge would resolve the same file.
-  const byPath = new Map<string, ConfigFileEntry>()
-  for (const entry of entries) byPath.set(entry.path, entry)
-  return [...byPath.values()]
+  const layers = opencodeConfigLayers({ directory: input.directory, worktree: input.worktree, globalDir: input.globalConfigDir, env: input.env }, input.host ?? "v1")
+  return layers.filter(listable).map((layer, precedence) => makeEntry(layer.kind, entryLabel(layer), layer.path, precedence))
 }
 
 export function editableFiles(entries: ConfigFileEntry[]): ConfigFileEntry[] {
@@ -151,37 +132,18 @@ export function editableFiles(entries: ConfigFileEntry[]): ConfigFileEntry[] {
 // ---------------------------------------------------------------------------
 
 export function discoverTuiFiles(input: DiscoveryInput): ConfigFileEntry[] {
+  const layers = tuiConfigLayers({ directory: input.directory, worktree: input.worktree, globalDir: input.globalConfigDir, env: input.env })
   const entries: ConfigFileEntry[] = []
   let precedence = 0
-  for (const name of ["tui.json", "tui.jsonc"]) {
-    entries.push(makeEntry("tui", `global ${name}`, join(input.globalConfigDir, name), precedence++))
+  for (const layer of layers) {
+    if (layer.kind === "env" && layer.path !== input.envTuiFile) continue
+    if (!listable(layer)) continue
+    const label = layer.kind === "global" ? `global ${basename(layer.path)}` : entryLabel(layer)
+    entries.push(makeEntry("tui", label, layer.path, precedence++))
   }
   // OpenCode v2's one global terminal-client config (migrated from tui.json).
   entries.push(makeEntry("tui", "global cli.json (v2)", join(input.globalConfigDir, "cli.json"), precedence++))
-  if (input.envTuiFile) {
-    entries.push(makeEntry("tui", "OPENCODE_TUI_CONFIG", input.envTuiFile, precedence++))
-  }
-  if (input.directory && input.worktree && input.directory.startsWith(input.worktree)) {
-    const chain = walkUpChain(input.directory, input.worktree).reverse()
-    for (const dir of chain) {
-      for (const name of ["tui.json", "tui.jsonc"]) {
-        const path = join(dir, name)
-        if (existsSync(path)) {
-          const relative = dir === input.worktree ? "." : dir.slice(input.worktree.length + 1)
-          entries.push(makeEntry("tui", `${relative}/${name}`, path, precedence++))
-        }
-      }
-    }
-    for (const dir of chain) {
-      for (const name of ["tui.json", "tui.jsonc"]) {
-        const path = join(dir, ".opencode", name)
-        if (existsSync(path)) entries.push(makeEntry("tui", name, path, precedence++))
-      }
-    }
-  }
-  const byPath = new Map<string, ConfigFileEntry>()
-  for (const entry of entries) byPath.set(entry.path, entry)
-  return [...byPath.values()]
+  return entries
 }
 
 // ---------------------------------------------------------------------------
@@ -260,15 +222,6 @@ export function discoverMarkdownAgents(input: DiscoveryInput): MarkdownAgent[] {
 // Provenance merge
 // ---------------------------------------------------------------------------
 
-function mergeConcatDedupe(previous: unknown[], next: unknown[]): unknown[] {
-  const result = [...previous]
-  for (const item of next) {
-    const key = stableStringify(item)
-    if (!result.some((existing) => stableStringify(existing) === key)) result.push(item)
-  }
-  return result
-}
-
 function recordAll(value: Record<string, unknown>, sourceId: string, prefix: string, winner: Map<string, string>, contributors: Map<string, string[]>): void {
   for (const [key, item] of Object.entries(value)) {
     const pointer = `${prefix}.${key}`
@@ -302,7 +255,8 @@ function mergeInto(
       record()
       mergeInto(existing as Record<string, unknown>, value, sourceId, pointer, winner, contributors)
     } else if (Array.isArray(existing) && Array.isArray(value)) {
-      target[key] = mergeConcatDedupe(existing, value)
+      // OpenCode's rule: a list is replaced, except instructions (concatenated) and plugin (united).
+      target[key] = mergeArrayValues(key, existing, value, { concatKeys: new Set(["instructions"]) })
       record()
     } else {
       // Assign a copy so the merged tree never aliases parsed file data.

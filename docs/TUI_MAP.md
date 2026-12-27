@@ -162,17 +162,11 @@
     - `Plugin enable toggles`
   - ↩ `Plugins`
   - `Tools`
-  - `Config files (5 layers, weakest first)`
+  - `Config files (2 layers, weakest first)`
     - `global:config.json`
       - ↩ `global:config.json`
     - `project:./opencode.json`
       - ↩ `project:./opencode.json`
-    - `global:opencode.jsonc`
-      - ↩ `global:opencode.jsonc`
-    - `opencode-dir:.opencode/opencode.json`
-      - ↩ `opencode-dir:.opencode/opencode.json`
-    - `opencode-dir:.opencode/opencode.jsonc`
-      - ↩ `opencode-dir:.opencode/opencode.jsonc`
   - `Modules`
     - `Subagent Explorer`
       - ↩ `Modules`
@@ -199,7 +193,7 @@ Also via: `Config reload pending` -> `Cancel auto-reload`
 - `Plugins` → `Plugins`
 - `Tools` → `Tools`
 - `Cleanup & migrations` → [view] `Cleanup`
-- `Config files` — How OpenCode merges config files, weakest to strongest. → `Config files (5 layers, weakest first)`
+- `Config files` — How OpenCode merges config files, weakest to strongest. → `Config files (2 layers, weakest first)`
 - `Diagnostics` → [view] `Diagnostics`
 - `How it works` → [view] `Config Studio`
 - `Modules` → `Modules`
@@ -731,45 +725,24 @@ Path: `Config Studio` -> `Tools`
 - `Subagent sessions` [dialog]
 - `Task id suggestions (typo 3, list 10)` [dialog]
 
-#### `Config files (5 layers, weakest first)`
-Path: `Config Studio` -> `Config files (5 layers, weakest first)`
+#### `Config files (2 layers, weakest first)`
+Path: `Config Studio` -> `Config files (2 layers, weakest first)`
 - `global:config.json` → `global:config.json`
 - `project:./opencode.json` → `project:./opencode.json`
-- `global:opencode.jsonc` → `global:opencode.jsonc`
-- `opencode-dir:.opencode/opencode.json` → `opencode-dir:.opencode/opencode.json`
-- `opencode-dir:.opencode/opencode.jsonc` → `opencode-dir:.opencode/opencode.jsonc`
 - `+ Create a missing config file` → (config layer picker)
 - `Backups` [dialog]
 
 #### `global:config.json`
-Path: `Config Studio` -> `Config files (5 layers, weakest first)` -> `global:config.json`
+Path: `Config Studio` -> `Config files (2 layers, weakest first)` -> `global:config.json`
 - `Inspect file [i]` → [view] `global:config.json`
 - `Set as write target` → `global:config.json`
 - `Raw content` — Shows the raw file content. → [view] `<tmp>/config.json`
 
 #### `project:./opencode.json`
-Path: `Config Studio` -> `Config files (5 layers, weakest first)` -> `project:./opencode.json`
+Path: `Config Studio` -> `Config files (2 layers, weakest first)` -> `project:./opencode.json`
 - `Inspect file [i]` → [view] `project:./opencode.json`
 - `Set as write target` → `project:./opencode.json`
 - `Raw content` — Shows the raw file content. → [view] `<tmp>/opencode.json`
-
-#### `global:opencode.jsonc`
-Path: `Config Studio` -> `Config files (5 layers, weakest first)` -> `global:opencode.jsonc`
-- `Inspect file [i]` → [view] `global:opencode.jsonc`
-- `Set as write target` → `global:opencode.jsonc`
-- `Raw content` — Shows the raw file content. → [view] `<tmp>/opencode.jsonc`
-
-#### `opencode-dir:.opencode/opencode.json`
-Path: `Config Studio` -> `Config files (5 layers, weakest first)` -> `opencode-dir:.opencode/opencode.json`
-- `Inspect file [i]` → [view] `opencode-dir:.opencode/opencode.json`
-- `Set as write target` → `opencode-dir:.opencode/opencode.json`
-- `Raw content` — Shows the raw file content. → [view] `<tmp>/.opencode/opencode.json`
-
-#### `opencode-dir:.opencode/opencode.jsonc`
-Path: `Config Studio` -> `Config files (5 layers, weakest first)` -> `opencode-dir:.opencode/opencode.jsonc`
-- `Inspect file [i]` → [view] `opencode-dir:.opencode/opencode.jsonc`
-- `Set as write target` → `opencode-dir:.opencode/opencode.jsonc`
-- `Raw content` — Shows the raw file content. → [view] `<tmp>/.opencode/opencode.jsonc`
 
 #### `Modules`
 Path: `Config Studio` -> `Modules`
@@ -886,7 +859,7 @@ Status: walk attempted. The installed `@mirrowel/opencode-agent-variants` bundle
 
 - Root title from `lensTitle("Agent Variants", undefined)`: `Agent Variants`
 - Attempt: 1 host dialog mount attempt(s); outcome `__probe_renderer_unavailable__`
-- Exported wizard functions (28): `THEME_COLORS`, `addVariantFor`, `agentMode`, `agentModes`, `applyWizardUiSettings`, `clearDebugLog`, `configBackupsMenu`, `deleteVariantFor`, `editParentFields`, `editVariantFor`, `generatedAliasSet`, `lensTitle`, `mainMenu`, `manageModelPresets`, `manageProfiles`, `newWizardSettings`, `parentColor`, `parentModePicker`, `pickParentAgent`, `profileSwitcher`, `promptForField`, `showFieldList`, `taskValidationScreen`, `toggleEntryFor`, `variantCount`, `viewDebugLog`, `warnStructuralInProfile`, `wizardInfoText`
+- Exported wizard functions (31): `THEME_COLORS`, `addVariantFor`, `agentMode`, `agentModes`, `applyWizardUiSettings`, `clearDebugLog`, `configBackupsMenu`, `deleteVariantFor`, `editParentFields`, `editVariantFor`, `generatedAliasSet`, `lensTitle`, `mainMenu`, `manageModelPresets`, `manageProfiles`, `newWizardLayers`, `newWizardSettings`, `parentColor`, `parentModePicker`, `pickParentAgent`, `profileSwitcher`, `promptForField`, `showFieldList`, `taskValidationScreen`, `toggleEntryFor`, `variantCount`, `viewDebugLog`, `warnStructuralInProfile`, `wizardHostOf`, `wizardInfoText`, `wizardLayerContext`
 
 ### Renderer-backed leaf flows
 
@@ -908,11 +881,11 @@ Rows whose follow-up windows are rendered by the agent-variants wizard (`wizard`
 
 ## Walker limits
 
-- `integrated/reload-pending`: 537 run(s), 134 menu(s), 536 edge(s)
-- `integrated/idle`: 519 run(s), 132 menu(s), 518 edge(s)
-- `own-menu/reload-pending`: 535 run(s), 134 menu(s), 534 edge(s)
-- `own-menu/idle`: 516 run(s), 132 menu(s), 515 edge(s)
-- `integrated/idle-av-sidecar`: 539 run(s), 134 menu(s), 538 edge(s)
+- `integrated/reload-pending`: 516 run(s), 128 menu(s), 515 edge(s)
+- `integrated/idle`: 498 run(s), 126 menu(s), 497 edge(s)
+- `own-menu/reload-pending`: 514 run(s), 128 menu(s), 513 edge(s)
+- `own-menu/idle`: 495 run(s), 126 menu(s), 494 edge(s)
+- `integrated/idle-av-sidecar`: 518 run(s), 128 menu(s), 517 edge(s)
 - Studio-rendered dialogs (marked `[dialog]` in the sections): `<variant>`, `Backups`, `Capture default (no variant)`, `Capture variant <variant>`, `Dialog size picker: large, 50%`, `Set standalone channel/version`
 
 Known walker gaps: rows that open a text prompt first (e.g. `Keybinds` search, `+ Add plugin`, `+ New agent...`, `Exact version...`) stop at the prompt; confirm-gated flows (save/review summaries, destructive confirms) answer "no" and re-present the menu. Their follow-up windows are not walked.

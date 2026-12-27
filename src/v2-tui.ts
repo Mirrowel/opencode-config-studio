@@ -266,9 +266,12 @@ export function buildStudioV2Api(context: V2TuiContext): TuiPluginApi {
   const kvMirror: Record<string, unknown> = {}
   for (const [key, value] of Object.entries(kvStore as Record<string, unknown>)) kvMirror[key] = value
 
-  let configDocsCache: { pluginEntries: unknown[]; defaultAgent?: string; mcp: Record<string, unknown> } = {
+  /** What the host says it loaded, in its order (lowest priority first): which documents exist, where, and what they set. */
+  type HostDocument = { type: string; path?: string; keys: string[] }
+  let configDocsCache: { pluginEntries: unknown[]; defaultAgent?: string; mcp: Record<string, unknown>; documents: HostDocument[] } = {
     pluginEntries: [],
     mcp: {},
+    documents: [],
   }
   const refreshConfigDocs = async () => {
     try {
@@ -278,8 +281,10 @@ export function buildStudioV2Api(context: V2TuiContext): TuiPluginApi {
       const docs = Array.isArray(result) ? result : ((result as { data?: unknown[] })?.data ?? [])
       const pluginEntries: unknown[] = []
       const mcp: Record<string, unknown> = {}
+      const documents: HostDocument[] = []
       let defaultAgent: string | undefined
-      for (const doc of docs as Array<{ type?: string; info?: Record<string, unknown> }>) {
+      for (const doc of docs as Array<{ type?: string; path?: string; info?: Record<string, unknown> }>) {
+        documents.push({ type: doc?.type ?? "?", path: typeof doc?.path === "string" ? doc.path : undefined, keys: doc?.info && typeof doc.info === "object" ? Object.keys(doc.info) : [] })
         if (doc?.type !== "document" || !doc.info) continue
         if (typeof doc.info.default_agent === "string") defaultAgent = doc.info.default_agent
         const plugins = (doc.info.plugins ?? doc.info.plugin) as unknown
@@ -300,7 +305,7 @@ export function buildStudioV2Api(context: V2TuiContext): TuiPluginApi {
           }
         }
       }
-      configDocsCache = { pluginEntries, defaultAgent, mcp }
+      configDocsCache = { pluginEntries, defaultAgent, mcp, documents }
     } catch {
       /* keep previous cache */
     }
@@ -556,6 +561,9 @@ export function buildStudioV2Api(context: V2TuiContext): TuiPluginApi {
   }
 
   return Object.assign(api as unknown as TuiPluginApi, {
+    get __studioV2Documents(): HostDocument[] {
+      return configDocsCache.documents
+    },
     __studioV2DisposeFns: disposeFns,
     __studioV2RefreshConfigDocs: refreshConfigDocs,
     __studioV2StartupSync: async () => {
@@ -580,6 +588,7 @@ export function buildStudioV2Api(context: V2TuiContext): TuiPluginApi {
       await refreshConfigDocs()
     },
   }) as TuiPluginApi & {
+    __studioV2Documents: HostDocument[]
     __studioV2DisposeFns: Array<() => void>
     __studioV2RefreshConfigDocs: () => Promise<void>
     __studioV2StartupSync: () => Promise<void>

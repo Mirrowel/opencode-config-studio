@@ -8,13 +8,17 @@
 
 | File | Scope |
 |---|---|
-| `~/.config/opencode/config.json`, `opencode.json`, `opencode.jsonc` | Global (all three merge in this order) |
+| `<global>/config.json`, `opencode.json`, `opencode.jsonc` | Global (all three merge in this order). `<global>` is `$XDG_CONFIG_HOME/opencode` when set, else `~/.config/opencode`. |
 | `OPENCODE_CONFIG` env file | Between global and project |
-| `opencode.json[c]` walking up cwd→worktree root | Project (deepest wins) |
-| `.opencode/opencode.json[c]` dirs (global + up-tree) | Strongest project family |
+| `opencode.json[c]` from the worktree root down to the opened folder | Project root files: the closer one wins (`.jsonc` beats `.json` in one folder). Outside a git repository the walk continues to the drive root. |
+| `.opencode/opencode.json[c]` of the opened folder and its ancestors up to the worktree | Applied nearest first, so on 1.19.6 **the farther one wins**, and the family beats the same folder's root-level file. There is no `.opencode` layer in the global folder. |
+| `~/.opencode/opencode.json[c]` | Above every project file |
+| `OPENCODE_CONFIG_DIR/opencode.json[c]` | Above everything (an extra layer; it does not replace the global folder) |
 | `OPENCODE_CONFIG_CONTENT` env, org console, managed (`/etc/opencode`, MDM plist) | Non-file layers (override; not editable here) |
 
-Merge: deep-merge later-wins, **except `instructions`** which concatenates + dedupes across all layers. Unknown root keys are silently dropped (`onExcessProperty: "ignore"`).
+Merge: deep-merge later-wins; lists are replaced. Two exceptions: `instructions` concatenates and dedupes across all layers, and `plugin` is a deduplicated union. Unknown root keys are silently dropped (`onExcessProperty: "ignore"`).
+
+Verified against the installed opencode 1.19.6 on 2026-12-27 (the same tree is replayed in `scripts/config-layers-tests.mjs`). On OpenCode v2 the studio lists the files in v2's order instead: every ancestor, the closer `.opencode` wins, `OPENCODE_CONFIG_DIR` is the global folder, and Diagnostics shows the documents the host loaded.
 
 **Hot-reload:** there is no config file watcher. The merged config is memoized per directory; it is re-read only when instances are disposed and rebuilt (config PATCH API, TUI SIGUSR2/reload RPC, or restart). Practically: keys consumed by per-request readers pick changes up after the studio's Save & exit reload; structural registries (agents, LSP, MCP, providers, plugins) need a restart.
 

@@ -7,14 +7,18 @@
  * that registers this plugin in opencode.json alone would get the server part
  * without the wizard. The server entry therefore calls ensureTuiRegistration()
  * on startup: if the plugin spec appears in any opencode.json layer but in no
- * tui.json layer, the exact same spec is appended to the global tui.json.
+ * tui config layer, the exact same spec is appended to the tui file of the
+ * same level. Which files those are comes from the shared config-layers.ts
+ * (tui.json and tui.jsonc, at every level OpenCode loads them from), and a
+ * file that does not parse is refused by the edit engine, never rewritten.
  */
 
 import { existsSync, readFileSync } from "node:fs"
 import { basename, dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
-import { editConfigFile, isPlainObject, type EditOp } from "./jsonc.js"
+import { editConfigFile, isPlainObject, parseJsoncObject, type EditOp } from "./jsonc.js"
 import { discoverConfigFiles, type ConfigFileEntry } from "./discovery.js"
+import { existingLayers, tuiConfigLayers } from "./config-layers.js"
 
 export const PLUGIN_NPM_NAME = "@mirrowel/opencode-config-studio"
 
@@ -80,93 +84,30 @@ function specStrings(data: Record<string, unknown>): string[] {
   return result
 }
 
+/** The file as an object; {} when missing or when it does not parse (the edit engine refuses such a file later). */
 function readData(path: string): Record<string, unknown> {
   try {
     if (!existsSync(path)) return {}
-    const text = readFileSync(path, "utf8")
-    // Parse without importing jsonc.ts's full report (any JSONC is fine here).
-    // jsonc parse via the shared engine:
-    return parseData(text)
+    return parseJsoncObject(readFileSync(path, "utf8")) ?? {}
   } catch {
     return {}
   }
 }
 
-function parseData(text: string): Record<string, unknown> {
-  try {
-    // Lazy-safe: use Function-free JSON first, fall back to stripping comments.
-    return JSON.parse(stripJsonc(text)) as Record<string, unknown>
-  } catch {
-    return {}
-  }
-}
-
-function stripJsonc(text: string): string {
-  let out = ""
-  let index = 0
-  let inString = false
-  while (index < text.length) {
-    const char = text[index]!
-    if (inString) {
-      out += char
-      if (char === "\\") {
-        if (index + 1 < text.length) out += text[index + 1]
-        index += 2
-        continue
-      }
-      if (char === '"') inString = false
-      index++
-      continue
-    }
-    if (char === '"') {
-      inString = true
-      out += char
-      index++
-      continue
-    }
-    if (char === "/" && text[index + 1] === "/") {
-      while (index < text.length && text[index] !== "\n") index++
-      continue
-    }
-    if (char === "/" && text[index + 1] === "*") {
-      index += 2
-      while (index < text.length && !(text[index] === "*" && text[index + 1] === "/")) index++
-      index += 2
-      continue
-    }
-    out += char
-    index++
-  }
-  return out
-}
-
+/** Every tui config file OpenCode loads for this folder that exists (tui.json and tui.jsonc, at every level), weakest first. */
 function tuiLayersOf(input: { globalConfigDir: string; directory?: string; worktree?: string; env?: NodeJS.ProcessEnv }): Array<{ path: string; data: Record<string, unknown> }> {
-  const layers: Array<{ path: string; data: Record<string, unknown> }> = []
-  layers.push({ path: join(input.globalConfigDir, "tui.json"), data: readData(join(input.globalConfigDir, "tui.json")) })
-  const envTui = input.env?.["OPENCODE_TUI_CONFIG"]
-  if (envTui) layers.push({ path: envTui, data: readData(envTui) })
-  if (input.directory && input.worktree && input.directory.startsWith(input.worktree)) {
-    let current: string | undefined = input.directory
-    for (let guard = 0; guard < 64 && current; guard++) {
-      for (const name of ["tui.json"]) {
-        const path = join(current, name)
-        if (existsSync(path)) layers.push({ path, data: readData(path) })
-      }
-      const dotOpencode = join(current, ".opencode", "tui.json")
-      if (existsSync(dotOpencode)) layers.push({ path: dotOpencode, data: readData(dotOpencode) })
-      if (current === input.worktree || current === dirname(current)) break
-      current = dirname(current)
-    }
-  }
-  return layers
+  const layers = existingLayers(tuiConfigLayers({ directory: input.directory ?? "", worktree: input.worktree, globalDir: input.globalConfigDir, env: input.env }))
+  return layers.map((layer) => ({ path: layer.path, data: readData(layer.path) }))
 }
 
 function opencodeLayers(input: { globalConfigDir: string; directory?: string; worktree?: string; env?: NodeJS.ProcessEnv }): ConfigFileEntry[] {
+  // Without a folder only the folder-independent layers remain (global, env, ~/.opencode, OPENCODE_CONFIG_DIR).
   return discoverConfigFiles({
     globalConfigDir: input.globalConfigDir,
     envConfigFile: input.env?.["OPENCODE_CONFIG"],
-    directory: input.directory ?? input.globalConfigDir,
-    worktree: input.worktree ?? input.globalConfigDir,
+    directory: input.directory ?? "",
+    worktree: input.worktree ?? "",
+    env: input.env,
   }).filter((file) => file.exists && file.parseErrors.length === 0)
 }
 
@@ -184,8 +125,12 @@ function levelDirOf(configPath: string): string {
   return dir
 }
 
+/** The tui file a level's mirror goes to: the one already there (tui.json or tui.jsonc), else tui.json. */
 function tuiPathForLevel(input: { globalConfigDir: string }, levelDir: string): string {
-  if (samePath(levelDir, input.globalConfigDir)) return join(input.globalConfigDir, "tui.json")
+  for (const name of ["tui.json", "tui.jsonc"]) {
+    const candidate = join(levelDir, name)
+    if (existsSync(candidate)) return candidate
+  }
   return join(levelDir, "tui.json")
 }
 
@@ -278,13 +223,13 @@ export function ensureTuiRegistration(input: { globalConfigDir: string; ourRoot:
   const tuiLayers = tuiLayersOf(input)
   for (const layer of tuiLayers) planForTuiFile(layer.path, levelDirOf(layer.path))
 
-  // Ensure the registration level carries its mirror.
-  if (!seenFiles.has(target) || !existsSync(target)) {
-    const indices = existsSync(target) ? ownIndicesIn(target, input.ourRoot) : []
-    if (indices.length === 0) {
-      const data = readData(target)
-      planned.push({ file: target, kind: "wire", ops: [{ op: "set", path: ["plugin", pluginArray(data).length], value: wanted }] })
-    }
+  // Ensure the registration level carries its mirror. A tui file that exists
+  // with other plugins but without this one needs the entry too; it was
+  // visited above only to be left alone.
+  const targetIndices = existsSync(target) ? ownIndicesIn(target, input.ourRoot) : []
+  if (targetIndices.length === 0 && !planned.some((edit) => edit.file === target)) {
+    const data = readData(target)
+    planned.push({ file: target, kind: "wire", ops: [{ op: "set", path: ["plugin", pluginArray(data).length], value: wanted }] })
   }
 
   if (planned.length === 0) return { status: "already-wired", spec: wanted }
@@ -296,7 +241,7 @@ export function ensureTuiRegistration(input: { globalConfigDir: string; ourRoot:
       reason: "self-wire config-studio TUI registration",
     })
     if (!result.ok) {
-      if (result.error?.includes("No changes")) continue
+      if (/no changes/i.test(result.error ?? "")) continue
       return { status: "failed", error: `${edit.file}: ${result.error ?? "unknown error"}` }
     }
     removed.push(`${edit.file} (${edit.kind})`)

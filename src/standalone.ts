@@ -14,6 +14,7 @@ import { existsSync, readFileSync } from "node:fs"
 import { join } from "node:path"
 import { editConfigFile, isPlainObject, parseJsonc, type EditOp } from "./jsonc.js"
 import { discoverConfigFiles, type ConfigFileEntry } from "./discovery.js"
+import { existingLayers, tuiConfigLayers } from "./config-layers.js"
 
 export const AGENT_VARIANTS_NPM = "@mirrowel/opencode-agent-variants"
 
@@ -85,11 +86,13 @@ export function findStandaloneAgentVariants(input: {
   env?: NodeJS.ProcessEnv
 }): StandaloneHit[] {
   const hits: StandaloneHit[] = []
+  // Without a folder only the folder-independent layers remain (global, env, ~/.opencode, OPENCODE_CONFIG_DIR).
   const layers: ConfigFileEntry[] = discoverConfigFiles({
     globalConfigDir: input.globalConfigDir,
     envConfigFile: input.env?.["OPENCODE_CONFIG"],
-    directory: input.directory ?? input.globalConfigDir,
-    worktree: input.worktree ?? input.globalConfigDir,
+    directory: input.directory ?? "",
+    worktree: input.worktree ?? "",
+    env: input.env,
   }).filter((file) => file.exists && file.parseErrors.length === 0)
   const seen = new Set<string>()
   for (const layer of layers) {
@@ -98,10 +101,9 @@ export function findStandaloneAgentVariants(input: {
     hits.push(...scanFile(layer))
   }
 
-  // Terminal-client config files: v1 tui.json layers, v2 one global cli.json.
-  const tuiCandidates = [join(input.globalConfigDir, "tui.json"), join(input.globalConfigDir, "cli.json")]
-  const envTui = input.env?.["OPENCODE_TUI_CONFIG"]
-  if (envTui) tuiCandidates.push(envTui)
+  // Terminal-client config files: every tui.json / tui.jsonc OpenCode loads, plus v2's one global cli.json.
+  const tuiCandidates = existingLayers(tuiConfigLayers({ directory: input.directory ?? "", worktree: input.worktree ?? "", globalDir: input.globalConfigDir, env: input.env })).map((layer) => layer.path)
+  tuiCandidates.push(join(input.globalConfigDir, "cli.json"))
   for (const path of tuiCandidates) {
     hits.push(...scanFile({ path, data: readLayerData(path) }))
   }

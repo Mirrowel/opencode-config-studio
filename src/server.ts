@@ -1,6 +1,6 @@
 import type { Plugin } from "@opencode-ai/plugin"
-import { homedir } from "node:os"
 import { join } from "node:path"
+import { globalConfigDir as resolveGlobalConfigDir } from "./config-layers.js"
 import { ensureTuiRegistration, ourRootDir } from "./selfwire.js"
 import { findStandaloneAgentVariants } from "./standalone.js"
 import { loadSettings, moduleEnabled } from "./settings.js"
@@ -11,8 +11,8 @@ import { createStudioV2Setup } from "./v2-server.js"
  *
  * 1. Self-wiring: OpenCode loads server plugins from opencode.json while TUI
  *    plugins load from tui.json. Registering this plugin in opencode.json
- *    activates this entry, which mirrors the registration into the global
- *    tui.json when no tui.json layer has it (created if absent).
+ *    activates this entry, which mirrors the registration into the tui file
+ *    of the same config level when no tui layer has it (created if absent).
  *
  * 2. Embedded Agent Variants: when the agent-variants module is enabled and
  *    no standalone agent-variants registration exists in any config layer,
@@ -23,7 +23,8 @@ import { createStudioV2Setup } from "./v2-server.js"
  *    break the host.
  */
 const plugin: Plugin = async (input) => {
-  const globalConfigDir = join(homedir(), ".config", "opencode")
+  // OpenCode's global config folder: `$XDG_CONFIG_HOME/opencode`, else `~/.config/opencode`.
+  const globalConfigDir = resolveGlobalConfigDir("v1", process.env)
   const dataDir = join(globalConfigDir, "config-studio")
 
   try {

@@ -2026,10 +2026,12 @@ async function fetchProviders(api: TuiPluginApi): Promise<{ providers: RuntimePr
 }
 
 async function refreshStudio(api: TuiPluginApi, previous?: StudioState): Promise<StudioState> {
-  const globalConfigDir = api.state.path.config
-  const envConfigFile = process.env["OPENCODE_CONFIG"]
-  const files = discoverConfigFiles({ globalConfigDir, envConfigFile, directory: api.state.path.directory, worktree: api.state.path.worktree })
-  const pending = previous?.pending ?? []
+    const globalConfigDir = api.state.path.config
+    const envConfigFile = process.env["OPENCODE_CONFIG"]
+    // v2 loads the project files of every ancestor (the closer .opencode wins); v1 stops at the git root.
+    const host = (api as { hostVersion?: number }).hostVersion === 2 ? "v2" : "v1"
+    const files = discoverConfigFiles({ globalConfigDir, envConfigFile, directory: api.state.path.directory, worktree: api.state.path.worktree, host })
+    const pending = previous?.pending ?? []
   // tui.json layers: own discovery + staged overlay (never in the opencode merge).
   const tuiFiles = discoverTuiFiles({ globalConfigDir, envConfigFile, envTuiFile: process.env["OPENCODE_TUI_CONFIG"], directory: api.state.path.directory, worktree: api.state.path.worktree })
   for (const change of pending) {
@@ -4812,6 +4814,11 @@ async function diagnosticsScreen(api: TuiPluginApi, state: StudioState): Promise
     `models.dev metadata: ${state.modelsDevError ? `error - ${state.modelsDevError}` : `${Object.keys(state.modelsDev).length} providers`}`,
     `write target: ${state.targetFilePath ?? "(picked per edit)"}`,
     `staged changes: ${state.pending.length}`,
+    // On v2 the host lists what it loaded, documents that are no file included.
+    ...((api as { __studioV2Documents?: Array<{ type: string; path?: string; keys: string[] }> }).__studioV2Documents ?? []).map(
+      (document, index) =>
+        `host document ${index + 1}: ${document.path ?? "(no file: inline, remote or integration document)"} [${document.type}] - ${document.keys.length} top-level key(s)`,
+    ),
   ]
   const sections: PagedSection[] = [
     { title: "Merge report", lines: mergeLines },
@@ -5010,8 +5017,8 @@ export const studioTuiActivation = async (api: TuiPluginApi): Promise<void> => {
       })),
     }),
   )
-  setModuleAlertImplementation((moduleApi, title, message) => showAlert(moduleApi.ui, { title, message }))
-  resetAgentVariantsLens()
+    setModuleAlertImplementation((moduleApi, title, message) => showAlert(moduleApi.ui, { title, message }))
+    resetAgentVariantsLens(api)
   studioSettings = loadSettings(studioDataDir(api))
 
   // Startup duplicate check ONLY: the TUI entry runs at OpenCode startup, and
